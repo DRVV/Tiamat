@@ -8,16 +8,16 @@ import websockets
 
 from ex_cdp import EX_LOGIN_URL, get_shinkansen_tabs, js, js_click
 
-ENV_PATH = Path(__file__).parent.parent / ".env"
-
 
 class SessionExpired(Exception):
     pass
 
 
-def load_env():
+def load_env(project_root):
+    """project_root/.env から環境変数を読み込む"""
+    env_path = Path(project_root) / ".env"
     env = {}
-    with open(ENV_PATH) as f:
+    with open(env_path) as f:
         for line in f:
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
@@ -63,14 +63,35 @@ async def go_to_menu(port):
     raise SessionExpired("メニューへの遷移がタイムアウトしました。")
 
 
-async def ensure_logged_in(port, ex_id, ex_pass):
-    """未ログインならログイン。OTPが必要な場合は対話入力。"""
+async def ensure_logged_in(port, ex_id, ex_pass, otp=None):
+    """未ログインならログイン。OTPが必要な場合はシグナルを出力して終了。
+
+    --otp が渡されていれば OTP を入力して認証を完了する。
+    OTP が必要だが渡されていなければ SMS を送信し、
+    stdout に OTP_REQUIRED を出力して呼び出し元に制御を返す。
+    """
     tab = get_shinkansen_tabs(port)[0]
     async with websockets.connect(f"ws://localhost:{port}/devtools/page/{tab['id']}") as ws:
         r = await js(ws, "document.querySelector('a[name=\"b-10\"]') !== null", 1)
         if r["result"]["result"].get("value"):
             print("✓ ログイン済み")
             return
+
+    # OTP入力待ち状態で --otp が渡された場合
+    if otp:
+        tab = get_shinkansen_tabs(port)[0]
+        async with websockets.connect(f"ws://localhost:{port}/devtools/page/{tab['id']}") as ws:
+            r = await js(ws, "document.querySelector('input[name=\"tx01\"]') !== null", 1)
+            if r["result"]["result"].get("value"):
+                print("→ OTP入力中...")
+                await js_click(ws, (
+                    "document.querySelector('[id*=fancybox-close], .fancybox-close')?.click();"
+                    f"document.querySelector('input[name=\"tx01\"]').value='{otp}';"
+                    "document.querySelector('input[name=\"b2\"]').click();"
+                ))
+                await asyncio.sleep(3)
+                print("✓ ログイン完了")
+                return
 
     # ログインフォームへ遷移
     tab = get_shinkansen_tabs(port)[0]
@@ -102,13 +123,6 @@ async def ensure_logged_in(port, ex_id, ex_pass):
         await js_click(ws, "document.querySelector('input[name=\"b3\"]').click()")
     await asyncio.sleep(2)
 
-    otp = input("OTPを入力してください（6桁）: ").strip()
-    tab = get_shinkansen_tabs(port)[0]
-    async with websockets.connect(f"ws://localhost:{port}/devtools/page/{tab['id']}") as ws:
-        await js_click(ws, (
-            "document.querySelector('[id*=fancybox-close], .fancybox-close')?.click();"
-            f"document.querySelector('input[name=\"tx01\"]').value='{otp}';"
-            "document.querySelector('input[name=\"b2\"]').click();"
-        ))
-    await asyncio.sleep(3)
-    print("✓ ログイン完了")
+    # OTPが引数で渡されていなければシグナルを出して終了
+    print("OTP_REQUIRED")
+    raise SystemExit(0)

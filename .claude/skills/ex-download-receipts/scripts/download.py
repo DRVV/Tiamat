@@ -3,54 +3,59 @@
 EX予約 領収書ダウンロード CLI
 
 使い方:
-  python receipts/download.py [--months N] [index ...]
+  python download.py --project-root /path/to/project [--months N] [--otp CODE] [index ...]
 
-  --months N : 何ヶ月前まで遡るか（デフォルト: 2）
-  index      : ダウンロードするインデックス（複数可）
-               省略すると一覧表示のみ
-
-例:
-  python receipts/download.py            # 直近2ヶ月の一覧を表示
-  python receipts/download.py --months 6 # 直近6ヶ月の一覧を表示
-  python receipts/download.py 5 6 7      # index 5,6,7 をダウンロード
-  python receipts/download.py --months 6 5 6 7
-
-事前準備:
-  browser-use --profile "Default" --session ex open https://shinkansen1.jr-central.co.jp/RSV_P/index.htm
+  --project-root : プロジェクトルート（.env と receipts/ の親ディレクトリ）
+  --months N     : 何ヶ月前まで遡るか（デフォルト: 2）
+  --otp CODE     : OTPコード（SMS認証が必要な場合に渡す）
+  index          : ダウンロードするインデックス（複数可、省略で一覧のみ）
 """
 
 import sys
+import json
 import asyncio
 
 from ex_cdp import find_cdp_port
 from ex_session import load_env, ensure_logged_in, SessionExpired
-from ex_receipts import fetch_receipt_list, download_receipt, date_to_filename, OUT_DIR
+from ex_receipts import fetch_receipt_list, download_receipt, date_to_filename, get_out_dir
 
 
 def parse_args():
-    """--months N と残りのインデックス整数を解析"""
     args = sys.argv[1:]
     months_back = 2
     indices = []
+    project_root = None
+    otp = None
     i = 0
     while i < len(args):
         if args[i] == "--months" and i + 1 < len(args):
             months_back = int(args[i + 1])
             i += 2
+        elif args[i] == "--project-root" and i + 1 < len(args):
+            project_root = args[i + 1]
+            i += 2
+        elif args[i] == "--otp" and i + 1 < len(args):
+            otp = args[i + 1]
+            i += 2
         else:
             indices.append(int(args[i]))
             i += 1
-    return months_back, indices
+    if not project_root:
+        print("ERROR: --project-root is required")
+        sys.exit(1)
+    return project_root, months_back, otp, indices
 
 
 async def main():
-    env = load_env()
-    months_back, dl_indices = parse_args()
+    project_root, months_back, otp, dl_indices = parse_args()
+
+    env = load_env(project_root)
+    out_dir = get_out_dir(project_root)
 
     port = find_cdp_port()
     print(f"CDP port: {port}")
 
-    await ensure_logged_in(port, env["EX_ID"], env["EX_PASS"])
+    await ensure_logged_in(port, env["EX_ID"], env["EX_PASS"], otp=otp)
 
     print(f"→ 領収書一覧を取得中（直近 {months_back} ヶ月）...")
     receipts = await fetch_receipt_list(port, months_back)
@@ -63,7 +68,7 @@ async def main():
     print("─" * 66)
     for i, r in enumerate(receipts):
         fname = date_to_filename(r["date"])
-        exists = "✓" if (OUT_DIR / fname).exists() else " "
+        exists = "✓" if (out_dir / fname).exists() else " "
         marker = " ◀" if i in dl_indices else ""
         print(f"  [{i}] {r['date']:<16} ¥{r['amount']:<10} {r['no']:<6}  {r.get('kind','?'):<4}  [{exists}]{marker}")
 
@@ -83,7 +88,13 @@ async def main():
             try:
                 await ensure_logged_in(port, env["EX_ID"], env["EX_PASS"])
                 await fetch_receipt_list(port, months_back)
-                await download_receipt(port, rel_idx, env["EX_ATENA"], target["date"])
+                out_path = await download_receipt(port, rel_idx, env["EX_ATENA"], target["date"], out_dir)
+                print("SAVED: " + json.dumps({
+                    "path": str(out_path.resolve()),
+                    "date": target["date"],
+                    "amount": target["amount"],
+                    "atena": env["EX_ATENA"],
+                }, ensure_ascii=False))
                 break
             except SessionExpired as e:
                 if attempt == 0:

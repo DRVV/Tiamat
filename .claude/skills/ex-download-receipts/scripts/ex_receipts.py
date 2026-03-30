@@ -11,7 +11,9 @@ import websockets
 from ex_cdp import get_shinkansen_tabs, close_extra_tabs, cdp, js, js_click
 from ex_session import SessionExpired, go_to_menu
 
-OUT_DIR = Path(__file__).parent
+
+def get_out_dir(project_root):
+    return Path(project_root) / "receipts"
 
 
 def from_yyyymm(months_back):
@@ -118,18 +120,20 @@ async def fetch_receipt_list(port, months_back=2):
     return json.loads(raw)
 
 
-async def download_receipt(port, rel_index, atena, ride_date):
-    """指定した領収書を PDF として OUT_DIR に保存する。
+async def download_receipt(port, rel_index, atena, ride_date, out_dir):
+    """指定した領収書を PDF として out_dir に保存する。
 
     Args:
         port: CDP ポート番号
         rel_index: ページ上の but-a-N-1 の N（fetch_receipt_list の relIdx）
         atena: 宛名文字列
         ride_date: 乗車日文字列（ファイル名生成に使用）
+        out_dir: PDF 保存先ディレクトリ
 
     Returns:
         Path: 保存した PDF のパス
     """
+    out_dir = Path(out_dir)
     tab = get_shinkansen_tabs(port)[0]
     main_id = tab["id"]
 
@@ -197,7 +201,7 @@ async def download_receipt(port, rel_index, atena, ride_date):
         raise RuntimeError(f"PDF生成失敗: {msg['error']}")
 
     filename = date_to_filename(ride_date)
-    out_path = OUT_DIR / filename
+    out_path = out_dir / filename
     pdf_bytes = base64.b64decode(msg["result"]["data"])
     with open(out_path, "wb") as f:
         f.write(pdf_bytes)
