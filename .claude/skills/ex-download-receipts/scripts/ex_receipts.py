@@ -207,5 +207,10 @@ async def download_receipt(port, rel_index, atena, ride_date, out_dir):
         f.write(pdf_bytes)
     print(f"  ✓ saved: {out_path} ({len(pdf_bytes):,} bytes)")
 
+    # 次のダウンロードに備えてクリーンアップ
     close_extra_tabs(port, main_id)
+    async with websockets.connect(f"ws://localhost:{port}/devtools/page/{main_id}") as ws:
+        await js_click(ws, "history.back()")
+    await asyncio.sleep(2)
+
     return out_path
